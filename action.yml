@@ -1,0 +1,115 @@
+name: Clarx Score
+description: Score a codebase against the Clarx AI-First Standard using @clarxai/cli
+branding:
+  icon: check-circle
+  color: blue
+
+inputs:
+  path:
+    description: Path to the repository root to scan
+    required: false
+    default: '.'
+  min-score:
+    description: Fail the step (exit 1) if the overall score is below this value
+    required: false
+    default: ''
+  min-pillar-score:
+    description: Fail the step (exit 1) if any pillar score is below this value
+    required: false
+    default: ''
+  cli-version:
+    description: @clarxai/cli version to run (npm tag or semver)
+    required: false
+    default: '0.1.11'
+  ignore:
+    description: Comma-separated glob patterns to exclude (passed to --ignore)
+    required: false
+    default: ''
+  upload-sarif:
+    description: Generate SARIF and upload to GitHub Code Scanning (requires security-events write permission)
+    required: false
+    default: 'false'
+  upload-artifact:
+    description: Upload a markdown report as a workflow artifact
+    required: false
+    default: 'false'
+  artifact-name:
+    description: Name of the uploaded markdown artifact
+    required: false
+    default: clarx-report
+  node-version:
+    description: Node.js version for setup-node
+    required: false
+    default: '22'
+
+outputs:
+  sarif-file:
+    description: Path to the generated SARIF file (when upload-sarif is true)
+    value: ${{ steps.sarif.outputs.sarif-file }}
+
+runs:
+  using: composite
+  steps:
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: ${{ inputs.node-version }}
+
+    - name: Clarx score
+      id: score
+      shell: bash
+      working-directory: ${{ inputs.path }}
+      run: |
+        set -euo pipefail
+        ARGS=(score . --ui text)
+        if [ -n "${{ inputs.min-score }}" ]; then
+          ARGS+=(--min-score "${{ inputs.min-score }}")
+        fi
+        if [ -n "${{ inputs.min-pillar-score }}" ]; then
+          ARGS+=(--min-pillar-score "${{ inputs.min-pillar-score }}")
+        fi
+        if [ -n "${{ inputs.ignore }}" ]; then
+          ARGS+=(--ignore "${{ inputs.ignore }}")
+        fi
+        npx "@clarxai/cli@${{ inputs.cli-version }}" "${ARGS[@]}"
+
+    - name: Generate SARIF
+      id: sarif
+      if: inputs.upload-sarif == 'true'
+      shell: bash
+      working-directory: ${{ inputs.path }}
+      run: |
+        set -euo pipefail
+        SARIF_FILE="${RUNNER_TEMP}/clarx.sarif"
+        ARGS=(score . --format sarif)
+        if [ -n "${{ inputs.ignore }}" ]; then
+          ARGS+=(--ignore "${{ inputs.ignore }}")
+        fi
+        npx "@clarxai/cli@${{ inputs.cli-version }}" "${ARGS[@]}" > "${SARIF_FILE}"
+        echo "sarif-file=${SARIF_FILE}" >> "${GITHUB_OUTPUT}"
+
+    - name: Upload SARIF
+      if: inputs.upload-sarif == 'true'
+      uses: github/codeql-action/upload-sarif@v3
+      with:
+        sarif_file: ${{ steps.sarif.outputs.sarif-file }}
+        category: clarx
+
+    - name: Markdown report
+      if: inputs.upload-artifact == 'true'
+      shell: bash
+      working-directory: ${{ inputs.path }}
+      run: |
+        set -euo pipefail
+        ARGS=(score . --format markdown)
+        if [ -n "${{ inputs.ignore }}" ]; then
+          ARGS+=(--ignore "${{ inputs.ignore }}")
+        fi
+        npx "@clarxai/cli@${{ inputs.cli-version }}" "${ARGS[@]}" > clarx-report.md
+
+    - name: Upload report artifact
+      if: inputs.upload-artifact == 'true'
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ inputs.artifact-name }}
+        path: ${{ inputs.path }}/clarx-report.md
